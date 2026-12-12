@@ -7,9 +7,11 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from django.contrib.auth import get_user_model
+from django.contrib.staticfiles import finders
 from django.core import mail
 from django.core.management import call_command
 from django.test import Client, TestCase, override_settings
+from django.templatetags.static import static
 from django.urls import reverse
 from django.utils import timezone
 from oauth2_provider.models import AccessToken, get_application_model
@@ -19,6 +21,13 @@ from .models import AppPolicy
 
 @override_settings(ALLOWED_HOSTS=["testserver"])
 class AccountTests(TestCase):
+    def assert_hosted_login_style(self, response):
+        # A cache version is required, but a new design can change its name.
+        self.assertTemplateUsed(response, "account/hosted_login_style.html")
+        self.assertIsNotNone(finders.find("partner-login.css"))
+        path = re.escape(static("partner-login.css"))
+        self.assertRegex(response.content.decode(), rf'<link rel="stylesheet" href="{path}\?v=[\w.-]+">')
+
     def setUp(self):
         call_command("createcachetable")
         self.password = secrets.token_urlsafe(28)
@@ -171,6 +180,15 @@ class AccountTests(TestCase):
         }
         consent = self.client.get("/authorize/?" + urlencode(params))
         self.assertContains(consent, "Fuff Codes")
+        self.assert_hosted_login_style(consent)
+        self.assertContains(consent, "data-fuff-codes-consent")
+        self.assertContains(consent, '<details class="consent-permissions">')
+        self.assertContains(consent, "<summary>Welche Daten werden geteilt?</summary>")
+        self.assertContains(consent, "<strong>Benutzername</strong>")
+        self.assertContains(consent, "<strong>Anmeldestatus</strong>")
+        self.assertNotContains(consent, "<strong>E-Mail-Adresse</strong>")
+        self.assertNotContains(consent, "<strong>Profilbild</strong>")
+        self.assertNotContains(consent, "Offizielle Fuff-App")
         fields = {key: value for key, value in consent.context["form"].initial.items() if value is not None}
         verify = self.client.post("/authorize/", {**fields, "allow": "Authorize"}).url
         finish = parse_qs(urlsplit(verify).query)["next"][0]
@@ -272,7 +290,7 @@ class AccountTests(TestCase):
         with patch.dict(os.environ, {"ACCOUNTS_OPEN_SIGNUP": "1"}):
             signup = self.client.get(result.url)
             self.assertContains(signup, "Konto für Test erstellen")
-            self.assertContains(signup, "partner-login.css?v=hosted-2")
+            self.assert_hosted_login_style(signup)
         self.assertEqual(self.client.get(reverse("app_metadata", args=[self.app.client_id])).json(),
                          {"name": "Test", "logo_url": None})
 
@@ -285,12 +303,14 @@ class AccountTests(TestCase):
             with self.subTest(agent=agent):
                 result = self.client.get(authorization, follow=True, HTTP_USER_AGENT=agent)
                 self.assertContains(result, "Bei Test anmelden")
-                self.assertContains(result, "partner-login.css?v=hosted-2")
+                self.assert_hosted_login_style(result)
                 self.assertIn("no-store", result["Cache-Control"])
 
         self.client.force_login(self.user)
         consent = self.client.get(authorization, HTTP_USER_AGENT="FuffIDAndroid/1")
-        self.assertContains(consent, "partner-login.css?v=hosted-2")
+        self.assert_hosted_login_style(consent)
+        self.assertNotContains(consent, "data-fuff-codes-consent")
+        self.assertNotContains(consent, '<details class="consent-permissions">')
         self.assertContains(consent, 'name="allow"')
 
     def test_totp_consent_requires_new_code_for_chosen_request(self):
