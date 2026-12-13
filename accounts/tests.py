@@ -168,6 +168,17 @@ class AccountTests(TestCase):
         self.assertFalse(get_user_model().objects.filter(pk=self.user.pk).exists())
         self.assertEqual(self.client.get("/api/v1/records/", headers=token).status_code, 401)
 
+    def test_fuff_codes_allows_picture_only_with_authorized_scope(self):
+        client = get_application_model().objects.get(client_id="fuff-codes-android")
+        self.assertIn("picture", AppPolicy.objects.get(application=client).scopes.split())
+        self.user.avatar = b"test-image"
+        self.user.save(update_fields=["avatar"])
+        endpoint = reverse("api_profile_picture")
+        self.assertEqual(self.client.get(endpoint, headers=self.issue(self.user, client, "profile")).status_code, 403)
+        response = self.client.get(endpoint, headers=self.issue(self.user, client, "picture"))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, b"test-image")
+
     def test_fuff_codes_connects_with_pkce_and_minimal_profile(self):
         client = get_application_model().objects.get(client_id="fuff-codes-android")
         self.client.force_login(self.user)
